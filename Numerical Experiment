@@ -1,0 +1,296 @@
+import numpy as np
+import matplotlib.pyplot as plt
+
+# ================================
+# 1. Problem setup
+# ================================
+
+D = 2.0  # capacity constraint
+
+def project_U(x):
+    x = np.maximum(x, 0)
+    if x.sum() > D:
+        x = x * (D / x.sum())
+    return x
+
+# ================================
+# 2. Non-convex cost function
+# ================================
+
+c = np.array([0.5, 0.5])
+alpha = np.array([2.0, 2.0])
+C = np.array([0.6, 0.6])
+beta = 1.0
+x_prev = np.array([0.8, 0.8])
+
+mu_local = np.array([0.8, 0.8])
+mu_global = np.array([0.2, 0.2])
+
+kappa1 = 1.5
+kappa2 = 2.5
+sigma1 = 0.15
+sigma2 = 0.2
+
+def psi_nc(x):
+    term1 = kappa1 * np.exp(-np.linalg.norm(x - mu_local)**2 / sigma1**2)
+    term2 = kappa2 * np.exp(-np.linalg.norm(x - mu_global)**2 / sigma2**2)
+    return term1 - term2
+
+def Phi(x):
+    linear = c @ x
+    penalty = np.sum(alpha * np.maximum(x - C, 0)**2)
+    inertia = beta * np.linalg.norm(x - x_prev)**2
+    return linear + penalty + inertia + psi_nc(x)
+
+def grad_Phi(x, eps=1e-5):
+    grad = np.zeros_like(x)
+    for i in range(len(x)):
+        dx = np.zeros_like(x)
+        dx[i] = eps
+        grad[i] = (Phi(x + dx) - Phi(x - dx)) / (2 * eps)
+    return grad
+
+# ================================
+# 3. Local policy (gradient descent)
+# ================================
+
+def local_policy(x0, steps=50, lr=0.05):
+    x = x0.copy()
+    traj = []
+    path = []
+
+    for _ in range(steps):
+        traj.append(Phi(x))
+        path.append(x.copy())
+        g = grad_Phi(x)
+        x = project_U(x - lr * g)
+
+    return np.array(traj), np.array(path), x
+
+# ================================
+# 4. Tuy–HJB policy
+# ================================
+
+def tuy_policy(x0, steps=50, lr=0.05):
+    x = x0.copy()
+    traj = []
+    path = []
+
+    A = []
+    b = []
+
+    def in_region(x):
+        if len(A) == 0:
+            return True
+        A_mat = np.vstack(A)
+        b_vec = np.array(b)
+        return np.all(A_mat @ x <= b_vec + 1e-8)
+
+    for k in range(steps):
+        traj.append(Phi(x))
+        path.append(x.copy())
+
+        # Local gradient step
+        g = grad_Phi(x)
+        x_candidate = project_U(x - lr * g)
+
+        # Grid search for better point
+        grid = np.linspace(0, D, 40)
+        best_x = x_candidate
+        best_val = Phi(x_candidate)
+
+        for x1 in grid:
+            for x2 in grid:
+                if x1 + x2 <= D:
+                    point = np.array([x1, x2])
+                    if in_region(point):
+                        val = Phi(point)
+                        if val < best_val:
+                            best_val = val
+                            best_x = point
+
+        # If better point found → create cut
+        if Phi(best_x) < Phi(x):
+            normal = x - best_x
+            norm_val = np.linalg.norm(normal)
+
+            if norm_val > 1e-8:
+                normal = normal / norm_val
+                bias = np.dot(normal, best_x)
+                A.append(normal)
+                b.append(bias)
+
+            x = best_x
+        else:
+            x = x_candidate
+
+    return np.array(traj), np.array(path), x
+
+# ================================
+# 5. Run experiment
+# ================================
+
+x_init = np.array([0.9, 0.9])
+
+traj_local, path_local, x_local = local_policy(x_init)
+traj_tuy, path_tuy, x_tuy = tuy_policy(x_init)
+
+# ================================
+# 6. Cost plot
+# ================================
+
+plt.figure(figsize=(8, 5))
+plt.plot(traj_local, label="Local Policy", linewidth=2)
+plt.plot(traj_tuy, label="Tuy–HJB Policy", linewidth=2)
+plt.xlabel("Iteration")
+plt.ylabel("Cost Φ(x)")
+plt.title("Basin Escape via Geometric Elimination")
+plt.legend()
+plt.grid(True)
+plt.tight_layout()
+plt.show()
+
+# ================================
+# 7. Contour + trajectory plot
+# ================================
+
+grid_points = 200
+x1_vals = np.linspace(0, D, grid_points)
+x2_vals = np.linspace(0, D, grid_points)
+
+Z = np.full((grid_points, grid_points), np.nan)
+
+for i, x1 in enumerate(x1_vals):
+    for j, x2 in enumerate(x2_vals):
+        if x1 + x2 <= D:
+            Z[j, i] = Phi(np.array([x1, x2]))
+
+plt.figure(figsize=(8, 6))
+
+levels = 40
+plt.contourf(x1_vals, x2_vals, Z, levels=levels, cmap='viridis')
+plt.colorbar(label='Cost Φ(x)')
+
+# Constraint boundary
+x_line = np.linspace(0, D, 100)
+plt.plot(x_line, D - x_line, 'k--', linewidth=1)
+
+# Trajectories
+plt.plot(path_local[:, 0], path_local[:, 1],
+         'r-o', label='Local Policy', markersize=3)
+
+plt.plot(path_tuy[:, 0], path_tuy[:, 1],
+         'c-o', label='Tuy–HJB Policy', markersize=3)
+
+# Start point
+plt.scatter(x_init[0], x_init[1],
+            color='white', s=100, label='Start', edgecolors='black')
+
+plt.xlabel('$x_1$')
+plt.ylabel('$x_2$')
+plt.title('Geometric Basin Escape via Tuy–HJB')
+plt.legend()
+plt.grid(True)
+plt.tight_layout()
+plt.show()
+
+# ================================
+# 8. Final results
+# ================================
+
+print("Final Local Policy:", x_local, "Cost:", Phi(x_local))
+print("Final Tuy Policy:", x_tuy, "Cost:", Phi(x_tuy))
+
+# ================================
+# 9. Feasible set evolution (Figure 3)
+# ================================
+
+plt.figure(figsize=(8, 6))
+
+# Base contour (light for context)
+plt.contourf(x1_vals, x2_vals, Z, levels=30, cmap='viridis', alpha=0.6)
+
+# Plot original feasible region boundary
+x_line = np.linspace(0, D, 200)
+plt.plot(x_line, D - x_line, 'k--', linewidth=1.5, label='Initial Boundary')
+
+# Reconstruct cuts from Tuy policy
+A = []
+b = []
+
+def plot_halfspace(ax, normal, bias, color, alpha=0.15):
+    """Plot half-space region"""
+    xx, yy = np.meshgrid(x1_vals, x2_vals)
+    region = (normal[0] * xx + normal[1] * yy <= bias)
+    ax.contourf(xx, yy, region, levels=[0.5, 1], colors=[color], alpha=alpha)
+
+ax = plt.gca()
+
+x = x_init.copy()
+
+for k in range(len(path_tuy)):
+    # After step 5, cuts begin (same logic as before)
+    if k > 5:
+        g = grad_Phi(x)
+        x_candidate = project_U(x - 0.05 * g)
+
+        # Find better point (same grid logic)
+        grid = np.linspace(0, D, 30)
+        best_x = x_candidate
+        best_val = Phi(x_candidate)
+
+        for x1 in grid:
+            for x2 in grid:
+                if x1 + x2 <= D:
+                    point = np.array([x1, x2])
+                    val = Phi(point)
+                    if val < best_val:
+                        best_val = val
+                        best_x = point
+
+        if Phi(best_x) < Phi(x):
+            normal = x - best_x
+            norm_val = np.linalg.norm(normal)
+
+            if norm_val > 1e-8:
+                normal = normal / norm_val
+                bias = np.dot(normal, best_x)
+
+                A.append(normal)
+                b.append(bias)
+
+                # Plot this cut region
+                plot_halfspace(ax, normal, bias,
+                               color='red' if k < 10 else 'orange',
+                               alpha=0.1)
+
+            x = best_x
+        else:
+            x = x_candidate
+
+# Plot trajectories again for reference
+plt.plot(path_local[:, 0], path_local[:, 1],
+         'r-', linewidth=2, label='Local Path')
+
+plt.plot(path_tuy[:, 0], path_tuy[:, 1],
+         'c-', linewidth=2, label='Tuy–HJB Path')
+
+# Highlight basins
+plt.scatter(mu_local[0], mu_local[1],
+            color='red', s=80, label='Local Basin')
+
+plt.scatter(mu_global[0], mu_global[1],
+            color='cyan', s=80, label='Global Basin')
+
+# Start point
+plt.scatter(x_init[0], x_init[1],
+            color='white', s=120, edgecolors='black', label='Start')
+
+# Labels
+plt.xlabel('$x_1$')
+plt.ylabel('$x_2$')
+plt.title('Feasible Set Evolution via Tuy–HJB Cuts')
+plt.legend()
+plt.grid(True)
+plt.tight_layout()
+plt.show()
